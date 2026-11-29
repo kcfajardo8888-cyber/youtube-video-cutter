@@ -19,7 +19,7 @@ jobs:
         with:
           python-version: '3.11'
       - name: Install Python packages
-        run: pip install requests google-api-python-client google-auth
+        run: pip install requests google-api-python-client google-auth edge-tts
       - name: Run Video Cutter
         env:
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}

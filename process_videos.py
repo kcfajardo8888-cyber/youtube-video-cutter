@@ -1,21 +1,26 @@
 import os
-import json
 import math
 import random
 import subprocess
 import requests
-from google.oauth2 import service_account
+from google.oauth2.credentials import Credentials
+from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseDownload, MediaFileUpload
 
 SRC_FOLDER_ID = '1dYPgbN1_L6fayIu2w2CG6TcUDjLbbEuh'  # 01_元動画
 DST_FOLDER_ID = '1RgpI2oPZpjDPv4VkgCpV0eg8CUjzURlh'  # 02_投稿待ち
 GOOGLE_API_KEY = os.environ['GOOGLE_API_KEY']
-SA_INFO = json.loads(os.environ['GDRIVE_SERVICE_ACCOUNT_JSON'])
 
-creds = service_account.Credentials.from_service_account_info(
-    SA_INFO, scopes=['https://www.googleapis.com/auth/drive']
+creds = Credentials(
+    token=None,
+    refresh_token=os.environ['GOOGLE_REFRESH_TOKEN'],
+    token_uri='https://oauth2.googleapis.com/token',
+    client_id=os.environ['GOOGLE_CLIENT_ID'],
+    client_secret=os.environ['GOOGLE_CLIENT_SECRET'],
+    scopes=['https://www.googleapis.com/auth/drive']
 )
+creds.refresh(Request())
 drive_service = build('drive', 'v3', credentials=creds)
 
 def fetch_top_restaurants():

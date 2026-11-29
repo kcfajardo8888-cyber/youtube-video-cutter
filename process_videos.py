@@ -2,6 +2,7 @@ import os
 import math
 import random
 import asyncio
+import textwrap
 import subprocess
 import requests
 import edge_tts
@@ -39,61 +40,48 @@ def fetch_spots_by_genre(query, genre):
         rating = p.get("rating", 0)
         reviews = p.get("userRatingCount", 0)
         if rating >= 4.2 and reviews >= 15:
+            # 店名は一切省略（...）せずフルネームで取得
             name = p.get("displayName", {}).get("text", "").replace("\r", "").replace("\n", " ").strip()
-            if len(name) > 20:
-                name = name[:19] + "…"
             spots.append({"name": name, "rating": rating, "genre": genre})
     return spots
 
 def make_kansai_girl_content(spot, num_label):
-    # 1行ずつリストで返す（改行文字を一切含めないため ⊠ が絶対に出ない）
+    # 店名を最大3行まで自動折り返し（省略なし）
+    wrapped_name = textwrap.wrap(f"「{spot['name']}」", width=22)
+    if len(wrapped_name) > 3:
+        wrapped_name = wrapped_name[:3]
+
     patterns = [
         (
-            [
-                f"【{spot['genre']}{num_label}】★{spot['rating']}",
-                f"「{spot['name']}」",
-                "ここめっちゃ美味しくて優勝やねん♪"
-            ],
-            f"{spot['genre']}、{num_label}軒目！星{spot['rating']}の、{spot['name']}。ここめっちゃ美味しくて優勝やねん！"
+            ["ここめっちゃ美味しくて", "ほんま優勝やねん♪"],
+            f"{spot['genre']}、{num_label}軒目！星{spot['rating']}の、{spot['name']}。ここめっちゃ美味しくて、ほんま優勝やねん！"
         ),
         (
-            [
-                f"【{spot['genre']}{num_label}】★{spot['rating']}",
-                f"「{spot['name']}」",
-                "プノンペン来たら絶対行ってほしいわぁ！"
-            ],
-            f"{spot['genre']}、{num_label}軒目！星{spot['rating']}の、{spot['name']}。プノンペン来たら絶対行ってほしいわぁ！"
+            ["プノンペン来たら", "絶対行ってほしいわぁ！"],
+            f"{spot['genre']}、{num_label}軒目！星{spot['rating']}の、{spot['name']}。プノンペン来たら、絶対行ってほしいわぁ！"
         ),
         (
-            [
-                f"【{spot['genre']}{num_label}】★{spot['rating']}",
-                f"「{spot['name']}」",
-                "ハズレなしでほんま最高すぎるやんね！"
-            ],
-            f"{spot['genre']}、{num_label}軒目！星{spot['rating']}の、{spot['name']}。ハズレなしでほんま最高すぎるやんね！"
+            ["ハズレなしで", "ほんま最高すぎるやんね！"],
+            f"{spot['genre']}、{num_label}軒目！星{spot['rating']}の、{spot['name']}。ハズレなしで、ほんま最高すぎるやんね！"
         ),
         (
-            [
-                f"【{spot['genre']}{num_label}】★{spot['rating']}",
-                f"「{spot['name']}」",
-                "現地でも大人気やから一回食べてみぃ♪"
-            ],
-            f"{spot['genre']}、{num_label}軒目！星{spot['rating']}の、{spot['name']}。現地でも大人気やから一回食べてみぃ！"
+            ["現地でも大人気やから", "一回食べてみぃ♪"],
+            f"{spot['genre']}、{num_label}軒目！星{spot['rating']}の、{spot['name']}。現地でも大人気やから、一回食べてみぃ！"
         ),
         (
-            [
-                f"【{spot['genre']}{num_label}】★{spot['rating']}",
-                f"「{spot['name']}」",
-                "雰囲気も味もバツグンで推しのお店やで！"
-            ],
-            f"{spot['genre']}、{num_label}軒目！星{spot['rating']}の、{spot['name']}。雰囲気も味もバツグンで推しのお店やで！"
+            ["雰囲気も味もバツグンで", "推しのお店やで！"],
+            f"{spot['genre']}、{num_label}軒目！星{spot['rating']}の、{spot['name']}。雰囲気も味もバツグンで、推しのお店やで！"
         )
     ]
-    lines, speech = random.choice(patterns)
-    return lines, speech.replace("…", "")
+    comment_lines, speech = random.choice(patterns)
+
+    # 合計4〜5行のリストを作成（改行文字を一切含まない）
+    lines = [f"【{spot['genre']}{num_label}】★{spot['rating']}"] + wrapped_name + comment_lines
+    return lines[:5], speech
 
 async def generate_voice(text, out_mp3):
-    communicate = edge_tts.Communicate(text, "ja-JP-NanamiNeural", rate="+12%", pitch="+5Hz")
+    # ピッチ変更なしの自然な若手女性ボイス（ja-JP-AoiNeural）
+    communicate = edge_tts.Communicate(text, "ja-JP-AoiNeural", rate="+8%")
     await communicate.save(out_mp3)
 
 def get_video_duration(filepath):
@@ -150,7 +138,8 @@ def main():
         font = "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
         drawtext_filters = []
         voice_files = []
-        y_positions = [175, 240, 305]
+        # 5行まで綺麗に収まるY座標
+        y_positions = [165, 225, 285, 345, 405]
 
         for idx, (spot, num_label) in enumerate(selected_spots):
             lines, speech_text = make_kansai_girl_content(spot, num_label)
@@ -162,13 +151,12 @@ def main():
             t_start = idx * 10
             t_end = (idx + 1) * 10
 
-            # 改行を使わず1行ずつ別ファイル・別Y座標で描画
             for line_idx, line_text in enumerate(lines):
                 line_file = f"cap_{idx}_{line_idx}.txt"
                 with open(line_file, "w", encoding="utf-8") as cf:
                     cf.write(line_text.strip())
                 drawtext_filters.append(
-                    f"drawtext=fontfile={font}:textfile={line_file}:fontcolor=white:fontsize=38:"
+                    f"drawtext=fontfile={font}:textfile={line_file}:fontcolor=white:fontsize=36:"
                     f"x=(w-text_w)/2:y={y_positions[line_idx]}:enable='between(t,{t_start},{t_end})'"
                 )
 
@@ -177,7 +165,7 @@ def main():
         vf = (
             "scale=1080:1920:force_original_aspect_ratio=decrease,"
             "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,"
-            "drawbox=x=0:y=140:w=1080:h=240:color=black@0.9:t=fill,"
+            "drawbox=x=0:y=130:w=1080:h=350:color=black@0.9:t=fill,"
             + ",".join(drawtext_filters)
         )
 

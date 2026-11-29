@@ -14,10 +14,10 @@ GOOGLE_API_KEY = os.environ['GOOGLE_API_KEY']
 
 creds = Credentials(
     token=None,
-    refresh_token=os.environ['GOOGLE_REFRESH_TOKEN'],
+    refresh_token=os.environ['GOOGLE_REFRESH_TOKEN'].strip(),
     token_uri='https://oauth2.googleapis.com/token',
-    client_id=os.environ['GOOGLE_CLIENT_ID'],
-    client_secret=os.environ['GOOGLE_CLIENT_SECRET'],
+    client_id=os.environ['GOOGLE_CLIENT_ID'].strip(),
+    client_secret=os.environ['GOOGLE_CLIENT_SECRET'].strip(),
     scopes=['https://www.googleapis.com/auth/drive']
 )
 creds.refresh(Request())

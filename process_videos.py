@@ -80,9 +80,14 @@ def make_kansai_girl_content(spot, num_label):
     return lines[:5], speech
 
 async def generate_voice(text, out_mp3):
-    # ピッチ変更なしの自然な若手女性ボイス（ja-JP-AoiNeural）
-    communicate = edge_tts.Communicate(text, "ja-JP-AoiNeural", rate="+8%")
-    await communicate.save(out_mp3)
+    try:
+        communicate = edge_tts.Communicate(text, "ja-JP-AoiNeural")
+        await communicate.save(out_mp3)
+    except Exception as e:
+        print(f"edge-tts制限のためgTTSへ自動切替します: {e}")
+        from gtts import gTTS
+        tts = gTTS(text=text, lang="ja")
+        tts.save(out_mp3)
 
 def get_video_duration(filepath):
     cmd = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", filepath]

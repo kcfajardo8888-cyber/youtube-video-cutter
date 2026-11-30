@@ -80,14 +80,26 @@ def make_kansai_girl_content(spot, num_label):
     return lines[:5], speech
 
 async def generate_voice(text, out_mp3):
+    import os
+    import subprocess
+    raw_mp3 = out_mp3 + ".raw.mp3"
+
     try:
         communicate = edge_tts.Communicate(text, "ja-JP-AoiNeural")
-        await communicate.save(out_mp3)
+        await communicate.save(raw_mp3)
     except Exception as e:
         print(f"edge-tts制限のためgTTSへ自動切替します: {e}")
         from gtts import gTTS
         tts = gTTS(text=text, lang="ja")
-        tts.save(out_mp3)
+        tts.save(raw_mp3)
+
+    # 音声スピードを2.0倍に変換して保存
+    subprocess.run(
+        ["ffmpeg", "-y", "-i", raw_mp3, "-filter:a", "atempo=2.0", "-vn", out_mp3],
+        check=True
+    )
+    if os.path.exists(raw_mp3):
+        os.remove(raw_mp3)
 
 def get_video_duration(filepath):
     cmd = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", filepath]

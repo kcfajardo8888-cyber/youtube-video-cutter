@@ -88,7 +88,7 @@ async def generate_voice(text, out_mp3):
 
     # 10秒枠に綺麗に収まる1.35倍速に変換
     subprocess.run(
-        ["ffmpeg", "-y", "-i", raw_mp3, "-filter:a", "atempo=1.35", "-vn", out_mp3],
+        ["ffmpeg", "-y", "-i", raw_mp3, "-filter:a", "atempo=1.50", "-vn", out_mp3],
         check=True
     )
     if os.path.exists(raw_mp3):

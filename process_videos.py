@@ -40,13 +40,11 @@ def fetch_spots_by_genre(query, genre):
         rating = p.get("rating", 0)
         reviews = p.get("userRatingCount", 0)
         if rating >= 4.2 and reviews >= 15:
-            # 店名は一切省略（...）せずフルネームで取得
             name = p.get("displayName", {}).get("text", "").replace("\r", "").replace("\n", " ").strip()
             spots.append({"name": name, "rating": rating, "genre": genre})
     return spots
 
 def make_kansai_girl_content(spot, num_label):
-    # 店名を最大3行まで自動折り返し（省略なし）
     wrapped_name = textwrap.wrap(f"「{spot['name']}」", width=22)
     if len(wrapped_name) > 3:
         wrapped_name = wrapped_name[:3]
@@ -74,16 +72,11 @@ def make_kansai_girl_content(spot, num_label):
         )
     ]
     comment_lines, speech = random.choice(patterns)
-
-    # 合計4〜5行のリストを作成（改行文字を一切含まない）
     lines = [f"【{spot['genre']}{num_label}】★{spot['rating']}"] + wrapped_name + comment_lines
     return lines[:5], speech
 
 async def generate_voice(text, out_mp3):
-    import os
-    import subprocess
     raw_mp3 = out_mp3 + ".raw.mp3"
-
     try:
         communicate = edge_tts.Communicate(text, "ja-JP-AoiNeural")
         await communicate.save(raw_mp3)
@@ -93,9 +86,9 @@ async def generate_voice(text, out_mp3):
         tts = gTTS(text=text, lang="ja")
         tts.save(raw_mp3)
 
-    # 音声スピードを2.0倍に変換して保存
+    # 10秒枠に綺麗に収まる1.35倍速に変換
     subprocess.run(
-        ["ffmpeg", "-y", "-i", raw_mp3, "-filter:a", "atempo=2.0", "-vn", out_mp3],
+        ["ffmpeg", "-y", "-i", raw_mp3, "-filter:a", "atempo=1.35", "-vn", out_mp3],
         check=True
     )
     if os.path.exists(raw_mp3):
@@ -155,7 +148,6 @@ def main():
         font = "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
         drawtext_filters = []
         voice_files = []
-        # 5行まで綺麗に収まるY座標
         y_positions = [165, 225, 285, 345, 405]
 
         for idx, (spot, num_label) in enumerate(selected_spots):
@@ -166,7 +158,7 @@ def main():
             voice_files.append(voice_mp3)
 
             t_start = idx * 10
-            t_end = (idx + 1) * 10
+            t_end = (idx + 1) * 10 - 0.05
 
             for line_idx, line_text in enumerate(lines):
                 line_file = f"cap_{idx}_{line_idx}.txt"
@@ -182,7 +174,7 @@ def main():
         vf = (
             "scale=1080:1920:force_original_aspect_ratio=decrease,"
             "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,"
-            "drawbox=x=0:y=130:w=1080:h=350:color=black@0.9:t=fill,"
+            "drawbox=x=0:y=130:w=1080:h=350:color=black@1.0:t=fill,"
             + ",".join(drawtext_filters)
         )
 
@@ -193,7 +185,7 @@ def main():
         audio_filter_parts = []
         mix_labels = []
         for idx in range(6):
-            delay_ms = idx * 10000 + 300
+            delay_ms = idx * 10000
             in_idx = idx + 1
             audio_filter_parts.append(f"[{in_idx}:a]adelay={delay_ms}|{delay_ms},volume=1.3[v{idx}]")
             mix_labels.append(f"[v{idx}]")

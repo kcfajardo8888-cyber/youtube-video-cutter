@@ -1,4 +1,7 @@
 import os
+import io
+import re
+import json
 import math
 import random
 import asyncio
@@ -9,11 +12,12 @@ import edge_tts
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
-from googleapiclient.http import MediaIoBaseDownload, MediaFileUpload
+from googleapiclient.http import MediaIoBaseDownload, MediaFileUpload, MediaIoBaseUpload
 
 SRC_FOLDER_ID = '1dYPgbN1_L6fayIu2w2CG6TcUDjLbbEuh'  # 01_元動画
 DST_FOLDER_ID = '1RgpI2oPZpjDPv4VkgCpV0eg8CUjzURlh'  # 02_投稿待ち
 GOOGLE_API_KEY = os.environ['GOOGLE_API_KEY'].strip()
+HISTORY_FILENAME = 'used_places.json'
 
 creds = Credentials(
     token=None,
@@ -26,53 +30,123 @@ creds = Credentials(
 creds.refresh(Request())
 drive_service = build('drive', 'v3', credentials=creds)
 
-def fetch_spots_by_genre(query, genre):
+def load_used_place_ids():
+    query = f"'{DST_FOLDER_ID}' in parents and name = '{HISTORY_FILENAME}' and trashed = false"
+    res = drive_service.files().list(q=query, fields="files(id)").execute()
+    files = res.get('files', [])
+    if not files:
+        return set(), None
+    file_id = files[0]['id']
+    request = drive_service.files().get_media(fileId=file_id)
+    fh = io.BytesIO()
+    downloader = MediaIoBaseDownload(fh, request)
+    done = False
+    while not done:
+        _, done = downloader.next_chunk()
+    try:
+        data = json.loads(fh.getvalue().decode('utf-8'))
+        return set(data.get('used_ids', [])), file_id
+    except Exception:
+        return set(), file_id
+
+def save_used_place_ids(used_ids, file_id):
+    content = json.dumps({"used_ids": list(used_ids)}, ensure_ascii=False, indent=2).encode('utf-8')
+    media = MediaIoBaseUpload(io.BytesIO(content), mimetype='application/json', resumable=True)
+    if file_id:
+        drive_service.files().update(fileId=file_id, media_body=media).execute()
+    else:
+        meta = {'name': HISTORY_FILENAME, 'parents': [DST_FOLDER_ID]}
+        drive_service.files().create(body=meta, media_body=media, fields='id').execute()
+
+def extract_review_highlight(reviews):
+    """Googleマップの口コミから具体的な褒め言葉・料理の特徴を抽出する"""
+    if not reviews:
+        return None
+    # 日本語口コミを優先、なければ他の口コミを使用
+    jp_reviews = []
+    other_reviews = []
+    for r in reviews:
+        txt = r.get("text", {}).get("text", "").replace("\r", "").replace("\n", " ").strip()
+        if not txt:
+            continue
+        if re.search(r'[ぁ-んァ-ヶ一-龥]', txt):
+            jp_reviews.append(txt)
+        else:
+            other_reviews.append(txt)
+
+    target_list = jp_reviews if jp_reviews else other_reviews
+    random.shuffle(target_list)
+
+    for txt in target_list:
+        # 句点や感嘆符で文に分割し、具体的で手頃な長さの1文を拾う
+        sentences = [s.strip() for s in re.split(r'[。！!？?\.]', txt) if 8 <= len(s.strip()) <= 38]
+        if sentences:
+            chosen = random.choice(sentences)
+            # 挨拶だけの文を除外
+            if not any(ng in chosen for ng in ["初めて行きました", "行ってきました", "予約して", "友達と"]):
+                return chosen
+        # 適切な分割がなければ先頭32文字を切り出し
+        clean = txt[:32].strip()
+        if len(clean) >= 8:
+            return clean
+    return None
+
+def fetch_spots_by_genre(base_query, genre, used_ids):
+    areas = ["Phnom Penh", "BKK1 Phnom Penh", "Toul Tom Poung Phnom Penh", "Daun Penh Phnom Penh", "Riverside Phnom Penh", "Chamkarmon Phnom Penh"]
+    random.shuffle(areas)
     spots = []
+    seen_in_batch = set()
+
     url = "https://places.googleapis.com/v1/places:searchText"
     headers = {
         "Content-Type": "application/json",
         "X-Goog-Api-Key": GOOGLE_API_KEY,
-        "X-Goog-FieldMask": "places.displayName,places.rating,places.userRatingCount"
+        "X-Goog-FieldMask": "places.id,places.displayName,places.rating,places.userRatingCount,places.reviews"
     }
-    res = requests.post(url, headers=headers, json={"textQuery": query, "languageCode": "ja"})
-    data = res.json()
-    for p in data.get("places", []):
-        rating = p.get("rating", 0)
-        reviews = p.get("userRatingCount", 0)
-        if rating >= 4.2 and reviews >= 15:
-            name = p.get("displayName", {}).get("text", "").replace("\r", "").replace("\n", " ").strip()
-            spots.append({"name": name, "rating": rating, "genre": genre})
+
+    for area in areas:
+        query = f"{base_query} in {area}"
+        res = requests.post(url, headers=headers, json={"textQuery": query, "languageCode": "ja", "maxResultCount": 20})
+        data = res.json()
+        for p in data.get("places", []):
+            pid = p.get("id", "")
+            if not pid or pid in used_ids or pid in seen_in_batch:
+                continue
+            rating = p.get("rating", 0)
+            reviews_count = p.get("userRatingCount", 0)
+            if rating >= 4.1 and reviews_count >= 10:
+                name = p.get("displayName", {}).get("text", "").replace("\r", "").replace("\n", " ").strip()
+                highlight = extract_review_highlight(p.get("reviews", []))
+                if not highlight:
+                    highlight = f"評価{rating}の人気店で味も雰囲気も抜群"
+                seen_in_batch.add(pid)
+                spots.append({
+                    "id": pid,
+                    "name": name,
+                    "rating": rating,
+                    "reviews_count": reviews_count,
+                    "genre": genre,
+                    "highlight": highlight
+                })
+        if len(spots) >= 12:
+            break
+
+    random.shuffle(spots)
     return spots
 
-def make_kansai_girl_content(spot, num_label):
+def make_spot_content(spot, num_label):
     wrapped_name = textwrap.wrap(f"「{spot['name']}」", width=22)
-    if len(wrapped_name) > 3:
-        wrapped_name = wrapped_name[:3]
+    if len(wrapped_name) > 2:
+        wrapped_name = wrapped_name[:2]
 
-    patterns = [
-        (
-            ["ここめっちゃ美味しくて", "ほんま優勝やねん♪"],
-            f"{spot['genre']}、{num_label}軒目！星{spot['rating']}の、{spot['name']}。ここめっちゃ美味しくて、ほんま優勝やねん！"
-        ),
-        (
-            ["プノンペン来たら", "絶対行ってほしいわぁ！"],
-            f"{spot['genre']}、{num_label}軒目！星{spot['rating']}の、{spot['name']}。プノンペン来たら、絶対行ってほしいわぁ！"
-        ),
-        (
-            ["ハズレなしで", "ほんま最高すぎるやんね！"],
-            f"{spot['genre']}、{num_label}軒目！星{spot['rating']}の、{spot['name']}。ハズレなしで、ほんま最高すぎるやんね！"
-        ),
-        (
-            ["現地でも大人気やから", "一回食べてみぃ♪"],
-            f"{spot['genre']}、{num_label}軒目！星{spot['rating']}の、{spot['name']}。現地でも大人気やから、一回食べてみぃ！"
-        ),
-        (
-            ["雰囲気も味もバツグンで", "推しのお店やで！"],
-            f"{spot['genre']}、{num_label}軒目！星{spot['rating']}の、{spot['name']}。雰囲気も味もバツグンで、推しのお店やで！"
-        )
-    ]
-    comment_lines, speech = random.choice(patterns)
-    lines = [f"【{spot['genre']}{num_label}】★{spot['rating']}"] + wrapped_name + comment_lines
+    # Googleマップの口コミ要約を最大2行に折り返し
+    highlight = spot['highlight']
+    wrapped_review = textwrap.wrap(f"口コミ「{highlight}」", width=22)
+    if len(wrapped_review) > 2:
+        wrapped_review = wrapped_review[:2]
+
+    lines = [f"【{spot['genre']}{num_label}】★{spot['rating']}（口コミ{spot['reviews_count']}件）"] + wrapped_name + wrapped_review
+    speech = f"{spot['genre']}、{num_label}軒目！星{spot['rating']}の、{spot['name']}。口コミでも、{highlight}、と大好評やで！"
     return lines[:5], speech
 
 async def generate_voice(text, out_mp3):
@@ -86,9 +160,8 @@ async def generate_voice(text, out_mp3):
         tts = gTTS(text=text, lang="ja")
         tts.save(raw_mp3)
 
-    # 10秒枠に綺麗に収まる1.35倍速に変換
     subprocess.run(
-        ["ffmpeg", "-y", "-i", raw_mp3, "-filter:a", "atempo=1.50", "-vn", out_mp3],
+        ["ffmpeg", "-y", "-i", raw_mp3, "-filter:a", "atempo=1.35", "-vn", out_mp3],
         check=True
     )
     if os.path.exists(raw_mp3):
@@ -112,9 +185,20 @@ def main():
         print("元動画フォルダに動画がありません。")
         return
 
-    jp_spots = fetch_spots_by_genre("Japanese restaurant in Phnom Penh", "日本食")
-    fr_spots = fetch_spots_by_genre("French restaurant in Phnom Penh", "フランス料理")
-    kh_spots = fetch_spots_by_genre("Cambodian restaurant in Phnom Penh", "カンボジア料理")
+    used_ids, history_file_id = load_used_place_ids()
+    print(f"過去の紹介済み店舗数: {len(used_ids)}件")
+
+    jp_spots = fetch_spots_by_genre("Japanese restaurant", "日本食", used_ids)
+    fr_spots = fetch_spots_by_genre("French restaurant", "フランス料理", used_ids)
+    kh_spots = fetch_spots_by_genre("Cambodian restaurant", "カンボジア料理", used_ids)
+
+    # 万が一全店舗を使い切って不足した場合は履歴をリセットして再取得
+    if len(jp_spots) < 2 or len(fr_spots) < 2 or len(kh_spots) < 2:
+        print("未紹介店舗が不足したため、履歴をリセットして再検索します。")
+        used_ids = set()
+        jp_spots = fetch_spots_by_genre("Japanese restaurant", "日本食", used_ids)
+        fr_spots = fetch_spots_by_genre("French restaurant", "フランス料理", used_ids)
+        kh_spots = fetch_spots_by_genre("Cambodian restaurant", "カンボジア料理", used_ids)
 
     if len(jp_spots) < 2 or len(fr_spots) < 2 or len(kh_spots) < 2:
         print("各ジャンル2店舗以上の高評価店舗が取得できませんでした。")
@@ -131,18 +215,19 @@ def main():
 
     orig_has_audio = has_audio_stream(input_path)
     duration = min(get_video_duration(input_path), 600.0)
-    num_clips = math.floor(duration / 60)
-    print(f"動画時間: {duration}秒 -> {num_clips}本の1分(60秒・6店舗音声付き)動画を作成します。")
+    max_clips_by_spots = min(len(jp_spots) // 2, len(fr_spots) // 2, len(kh_spots) // 2)
+    num_clips = min(math.floor(duration / 60), max_clips_by_spots)
+    print(f"動画時間: {duration}秒 -> {num_clips}本の1分(60秒・重複なし6店舗口コミ音声付き)動画を作成します。")
 
     for i in range(num_clips):
         start_sec = i * 60
         selected_spots = [
-            (jp_spots[(i * 2) % len(jp_spots)], "①"),
-            (jp_spots[(i * 2 + 1) % len(jp_spots)], "②"),
-            (fr_spots[(i * 2) % len(fr_spots)], "①"),
-            (fr_spots[(i * 2 + 1) % len(fr_spots)], "②"),
-            (kh_spots[(i * 2) % len(kh_spots)], "①"),
-            (kh_spots[(i * 2 + 1) % len(kh_spots)], "②"),
+            (jp_spots[i * 2], "①"),
+            (jp_spots[i * 2 + 1], "②"),
+            (fr_spots[i * 2], "①"),
+            (fr_spots[i * 2 + 1], "②"),
+            (kh_spots[i * 2], "①"),
+            (kh_spots[i * 2 + 1], "②"),
         ]
 
         font = "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
@@ -151,7 +236,8 @@ def main():
         y_positions = [165, 225, 285, 345, 405]
 
         for idx, (spot, num_label) in enumerate(selected_spots):
-            lines, speech_text = make_kansai_girl_content(spot, num_label)
+            used_ids.add(spot['id'])
+            lines, speech_text = make_spot_content(spot, num_label)
             voice_mp3 = f"voice_{idx}.mp3"
 
             asyncio.run(generate_voice(speech_text, voice_mp3))
@@ -165,7 +251,7 @@ def main():
                 with open(line_file, "w", encoding="utf-8") as cf:
                     cf.write(line_text.strip())
                 drawtext_filters.append(
-                    f"drawtext=fontfile={font}:textfile={line_file}:fontcolor=white:fontsize=36:"
+                    f"drawtext=fontfile={font}:textfile={line_file}:fontcolor=white:fontsize=34:"
                     f"x=(w-text_w)/2:y={y_positions[line_idx]}:enable='between(t,{t_start},{t_end})'"
                 )
 
@@ -220,6 +306,7 @@ def main():
                 os.remove(vf_mp3)
         print(f"アップロード完了: {out_filename}")
 
+    save_used_place_ids(used_ids, history_file_id)
     drive_service.files().update(fileId=target['id'], body={'trashed': True}).execute()
 
 if __name__ == "__main__":

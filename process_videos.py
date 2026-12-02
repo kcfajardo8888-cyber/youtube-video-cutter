@@ -59,10 +59,9 @@ def save_used_place_ids(used_ids, file_id):
         drive_service.files().create(body=meta, media_body=media, fields='id').execute()
 
 def extract_review_highlight(reviews):
-    """Googleマップの口コミから具体的な褒め言葉・料理の特徴を抽出する"""
+    """Googleマップの実際の口コミのみから文を抽出（勝手な定型文は一切生成しない）"""
     if not reviews:
         return None
-    # 日本語口コミを優先、なければ他の口コミを使用
     jp_reviews = []
     other_reviews = []
     for r in reviews:
@@ -78,21 +77,19 @@ def extract_review_highlight(reviews):
     random.shuffle(target_list)
 
     for txt in target_list:
-        # 句点や感嘆符で文に分割し、具体的で手頃な長さの1文を拾う
-        sentences = [s.strip() for s in re.split(r'[。！!？?\.]', txt) if 8 <= len(s.strip()) <= 38]
+        sentences = [s.strip() for s in re.split(r'[。！!？?\.]', txt) if 8 <= len(s.strip()) <= 44]
         if sentences:
-            chosen = random.choice(sentences)
-            # 挨拶だけの文を除外
-            if not any(ng in chosen for ng in ["初めて行きました", "行ってきました", "予約して", "友達と"]):
-                return chosen
-        # 適切な分割がなければ先頭32文字を切り出し
-        clean = txt[:32].strip()
+            return random.choice(sentences)
+        clean = txt[:44].strip()
         if len(clean) >= 8:
             return clean
     return None
 
 def fetch_spots_by_genre(base_query, genre, used_ids):
-    areas = ["Phnom Penh", "BKK1 Phnom Penh", "Toul Tom Poung Phnom Penh", "Daun Penh Phnom Penh", "Riverside Phnom Penh", "Chamkarmon Phnom Penh"]
+    areas = [
+        "Phnom Penh", "BKK1 Phnom Penh", "Toul Tom Poung Phnom Penh",
+        "Daun Penh Phnom Penh", "Riverside Phnom Penh", "Chamkarmon Phnom Penh"
+    ]
     random.shuffle(areas)
     spots = []
     seen_in_batch = set()
@@ -115,10 +112,11 @@ def fetch_spots_by_genre(base_query, genre, used_ids):
             rating = p.get("rating", 0)
             reviews_count = p.get("userRatingCount", 0)
             if rating >= 4.1 and reviews_count >= 10:
-                name = p.get("displayName", {}).get("text", "").replace("\r", "").replace("\n", " ").strip()
                 highlight = extract_review_highlight(p.get("reviews", []))
+                # 実際の口コミが取得できない店はスキップ
                 if not highlight:
-                    highlight = f"評価{rating}の人気店で味も雰囲気も抜群"
+                    continue
+                name = p.get("displayName", {}).get("text", "").replace("\r", "").replace("\n", " ").strip()
                 seen_in_batch.add(pid)
                 spots.append({
                     "id": pid,
@@ -139,14 +137,13 @@ def make_spot_content(spot, num_label):
     if len(wrapped_name) > 2:
         wrapped_name = wrapped_name[:2]
 
-    # Googleマップの口コミ要約を最大2行に折り返し
     highlight = spot['highlight']
-    wrapped_review = textwrap.wrap(f"口コミ「{highlight}」", width=22)
+    wrapped_review = textwrap.wrap(highlight, width=22)
     if len(wrapped_review) > 2:
         wrapped_review = wrapped_review[:2]
 
     lines = [f"【{spot['genre']}{num_label}】★{spot['rating']}（口コミ{spot['reviews_count']}件）"] + wrapped_name + wrapped_review
-    speech = f"{spot['genre']}、{num_label}軒目！星{spot['rating']}の、{spot['name']}。口コミでも、{highlight}、と大好評やで！"
+    speech = f"{spot['genre']}{num_label}。星{spot['rating']}、{spot['name']}。{highlight}"
     return lines[:5], speech
 
 async def generate_voice(text, out_mp3):
@@ -160,8 +157,9 @@ async def generate_voice(text, out_mp3):
         tts = gTTS(text=text, lang="ja")
         tts.save(raw_mp3)
 
+    # 音声スピード 1.5倍（50%アップ）
     subprocess.run(
-        ["ffmpeg", "-y", "-i", raw_mp3, "-filter:a", "atempo=1.35", "-vn", out_mp3],
+        ["ffmpeg", "-y", "-i", raw_mp3, "-filter:a", "atempo=1.5", "-vn", out_mp3],
         check=True
     )
     if os.path.exists(raw_mp3):
@@ -192,7 +190,6 @@ def main():
     fr_spots = fetch_spots_by_genre("French restaurant", "フランス料理", used_ids)
     kh_spots = fetch_spots_by_genre("Cambodian restaurant", "カンボジア料理", used_ids)
 
-    # 万が一全店舗を使い切って不足した場合は履歴をリセットして再取得
     if len(jp_spots) < 2 or len(fr_spots) < 2 or len(kh_spots) < 2:
         print("未紹介店舗が不足したため、履歴をリセットして再検索します。")
         used_ids = set()
@@ -201,7 +198,7 @@ def main():
         kh_spots = fetch_spots_by_genre("Cambodian restaurant", "カンボジア料理", used_ids)
 
     if len(jp_spots) < 2 or len(fr_spots) < 2 or len(kh_spots) < 2:
-        print("各ジャンル2店舗以上の高評価店舗が取得できませんでした。")
+        print("各ジャンル2店舗以上の口コミ付き高評価店舗が取得できませんでした。")
         return
 
     target = files[0]

@@ -113,7 +113,6 @@ def fetch_spots_by_genre(base_query, genre, used_ids):
             reviews_count = p.get("userRatingCount", 0)
             if rating >= 4.1 and reviews_count >= 10:
                 highlight = extract_review_highlight(p.get("reviews", []))
-                # 実際の口コミが取得できない店はスキップ
                 if not highlight:
                     continue
                 name = p.get("displayName", {}).get("text", "").replace("\r", "").replace("\n", " ").strip()
@@ -126,7 +125,7 @@ def fetch_spots_by_genre(base_query, genre, used_ids):
                     "genre": genre,
                     "highlight": highlight
                 })
-        if len(spots) >= 12:
+        if len(spots) >= 20:
             break
 
     random.shuffle(spots)
@@ -177,7 +176,7 @@ def has_audio_stream(filepath):
 
 def main():
     query = f"'{SRC_FOLDER_ID}' in parents and mimeType contains 'video/' and trashed = false"
-    results = drive_service.files().list(q=query, fields="files(id, name)").execute()
+    results = drive_service.files().list(q=query, orderBy="name asc", fields="files(id, name)").execute()
     files = results.get('files', [])
     if not files:
         print("元動画フォルダに動画がありません。")
@@ -202,6 +201,7 @@ def main():
         return
 
     target = files[0]
+    print(f"処理対象元動画: {target['name']}")
     input_path = "input.mp4"
     request = drive_service.files().get_media(fileId=target['id'])
     with open(input_path, "wb") as fh:
@@ -213,8 +213,11 @@ def main():
     orig_has_audio = has_audio_stream(input_path)
     duration = min(get_video_duration(input_path), 600.0)
     max_clips_by_spots = min(len(jp_spots) // 2, len(fr_spots) // 2, len(kh_spots) // 2)
+    # 60秒未満の端数はすべて切り捨て（例: 40秒→0本、90秒→1本、120秒→2本）
     num_clips = min(math.floor(duration / 60), max_clips_by_spots)
-    print(f"動画時間: {duration}秒 -> {num_clips}本の1分(60秒・重複なし6店舗口コミ音声付き)動画を作成します。")
+    print(f"動画時間: {duration}秒 -> {num_clips}本の1分(60秒・9:16縦型)動画を作成します。")
+
+    base_name = os.path.splitext(target['name'])[0]
 
     for i in range(num_clips):
         start_sec = i * 60
@@ -252,11 +255,12 @@ def main():
                     f"x=(w-text_w)/2:y={y_positions[line_idx]}:enable='between(t,{t_start},{t_end})'"
                 )
 
-        out_filename = f"{i+1:02d}_プノンペングルメ6選_音声付.mp4"
+        out_filename = f"{i+1:02d}_プノンペングルメ6選_{base_name}.mp4"
 
+        # 横動画(16:9等)を画面いっぱいの9:16(1080x1920)へ中央クロップ変換
         vf = (
-            "scale=1080:1920:force_original_aspect_ratio=decrease,"
-            "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,"
+            "scale=1080:1920:force_original_aspect_ratio=increase,"
+            "crop=1080:1920,"
             "drawbox=x=0:y=130:w=1080:h=350:color=black@1.0:t=fill,"
             + ",".join(drawtext_filters)
         )

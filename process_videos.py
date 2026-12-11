@@ -14,8 +14,9 @@ from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseDownload, MediaFileUpload, MediaIoBaseUpload
 
-SRC_FOLDER_ID = '1dYPgbN1_L6fayIu2w2CG6TcUDjLbbEuh'  # 01_元動画
-DST_FOLDER_ID = '1RgpI2oPZpjDPv4VkgCpV0eg8CUjzURlh'  # 02_投稿待ち
+SRC_FOLDER_ID = '1dYPgbN1_L6fayIu2w2CG6TcUDjLbbEuh'   # 01_元動画
+DST_FOLDER_ID = '1RgpI2oPZpjDPv4VkgCpV0eg8CUjzURlh'   # 02_投稿待ち
+DONE_FOLDER_ID = '1JW7M3LWEmmAkY99pQOzU5PxOEsDHaG57'  # 03_投稿済み（処理済み元動画の移動先）
 GOOGLE_API_KEY = os.environ['GOOGLE_API_KEY'].strip()
 HISTORY_FILENAME = 'used_places.json'
 
@@ -316,7 +317,15 @@ def main():
         print(f"アップロード完了: {out_filename} ({clip_duration:.2f}秒)")
 
     save_used_place_ids(used_ids, history_file_id)
-    drive_service.files().update(fileId=target['id'], body={'trashed': True}).execute()
+
+    # 処理済みの元動画はゴミ箱に入れず、03_投稿済みフォルダへ移動して保管する
+    drive_service.files().update(
+        fileId=target['id'],
+        addParents=DONE_FOLDER_ID,
+        removeParents=SRC_FOLDER_ID,
+        fields='id, parents'
+    ).execute()
+    print(f"元動画を03_投稿済みフォルダへ移動しました: {target['name']}")
 
 if __name__ == "__main__":
     main()

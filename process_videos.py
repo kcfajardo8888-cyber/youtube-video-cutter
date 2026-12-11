@@ -213,14 +213,22 @@ def main():
     orig_has_audio = has_audio_stream(input_path)
     duration = min(get_video_duration(input_path), 600.0)
     max_clips_by_spots = min(len(jp_spots) // 2, len(fr_spots) // 2, len(kh_spots) // 2)
-    # 60秒未満の端数はすべて切り捨て（例: 40秒→0本、90秒→1本、120秒→2本）
-    num_clips = min(math.floor(duration / 60), max_clips_by_spots)
-    print(f"動画時間: {duration}秒 -> {num_clips}本の1分(60秒・9:16縦型)動画を作成します。")
+
+    # 60秒ごとの分割に加え、残り時間が40秒以上あれば1本としてカウント（40秒未満は切り捨て）
+    full_clips = int(duration // 60)
+    remainder = duration - (full_clips * 60)
+    raw_num_clips = full_clips + (1 if remainder >= 40.0 else 0)
+    num_clips = min(raw_num_clips, max_clips_by_spots)
+    print(f"動画時間: {duration:.2f}秒 -> {num_clips}本の縦型動画(40〜60秒・9:16)を作成します。")
 
     base_name = os.path.splitext(target['name'])[0]
 
     for i in range(num_clips):
         start_sec = i * 60
+        clip_duration = min(60.0, duration - start_sec)
+        clip_dur_str = f"{clip_duration:.3f}"
+        slot_duration = clip_duration / 6.0
+
         selected_spots = [
             (jp_spots[i * 2], "①"),
             (jp_spots[i * 2 + 1], "②"),
@@ -243,8 +251,8 @@ def main():
             asyncio.run(generate_voice(speech_text, voice_mp3))
             voice_files.append(voice_mp3)
 
-            t_start = idx * 10
-            t_end = (idx + 1) * 10 - 0.05
+            t_start = round(idx * slot_duration, 3)
+            t_end = round((idx + 1) * slot_duration - 0.05, 3)
 
             for line_idx, line_text in enumerate(lines):
                 line_file = f"cap_{idx}_{line_idx}.txt"
@@ -265,14 +273,14 @@ def main():
             + ",".join(drawtext_filters)
         )
 
-        cmd = ["ffmpeg", "-y", "-ss", str(start_sec), "-t", "60", "-i", input_path]
+        cmd = ["ffmpeg", "-y", "-ss", str(start_sec), "-t", clip_dur_str, "-i", input_path]
         for vf_mp3 in voice_files:
             cmd.extend(["-i", vf_mp3])
 
         audio_filter_parts = []
         mix_labels = []
         for idx in range(6):
-            delay_ms = idx * 10000
+            delay_ms = int(round(idx * slot_duration * 1000))
             in_idx = idx + 1
             audio_filter_parts.append(f"[{in_idx}:a]adelay={delay_ms}|{delay_ms},volume=1.3[v{idx}]")
             mix_labels.append(f"[v{idx}]")
@@ -281,7 +289,7 @@ def main():
             audio_filter_parts.append("[0:a]volume=0.25[base]")
             mix_labels.insert(0, "[base]")
         else:
-            cmd.extend(["-f", "lavfi", "-t", "60", "-i", "anullsrc=r=44100:cl=stereo"])
+            cmd.extend(["-f", "lavfi", "-t", clip_dur_str, "-i", "anullsrc=r=44100:cl=stereo"])
             audio_filter_parts.append("[7:a]volume=1.0[base]")
             mix_labels.insert(0, "[base]")
 
@@ -293,7 +301,7 @@ def main():
             "-filter_complex", filter_complex,
             "-map", "[vout]", "-map", "[aout]",
             "-c:v", "libx264", "-preset", "fast",
-            "-c:a", "aac", "-b:a", "192k", "-t", "60",
+            "-c:a", "aac", "-b:a", "192k", "-t", clip_dur_str,
             out_filename
         ])
         subprocess.run(cmd, check=True)
@@ -305,7 +313,7 @@ def main():
         for vf_mp3 in voice_files:
             if os.path.exists(vf_mp3):
                 os.remove(vf_mp3)
-        print(f"アップロード完了: {out_filename}")
+        print(f"アップロード完了: {out_filename} ({clip_duration:.2f}秒)")
 
     save_used_place_ids(used_ids, history_file_id)
     drive_service.files().update(fileId=target['id'], body={'trashed': True}).execute()
